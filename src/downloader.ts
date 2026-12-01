@@ -767,15 +767,18 @@ export const Downloader = {
     }, 600);
   },
 
-  downloadSinglePage(pageInfo: PageInfo & { ep_id?: number; bvid?: string }): Promise<void> {
+  downloadSinglePage(pageInfo: PageInfo | UGCEpisode): Promise<void> {
     const videoId = Utils.getVideoId()!;
+    const title = 'title' in pageInfo ? pageInfo.title : this.videoInfo!.title;
+    const part = 'part' in pageInfo ? pageInfo.part : '';
+    const duration = 'arc' in pageInfo ? pageInfo.arc.duration : pageInfo.duration;
     UI.updateProgress('video', 0, '获取下载地址...');
     UI.updateProgress('audio', 0);
     UI.updateProgress('merge', 0);
 
     const playParams: any = { type: this.videoType, cid: pageInfo.cid, qn: this.selectedQuality };
-    if (this.videoType === 'bangumi') playParams.ep_id = pageInfo.ep_id;
-    else playParams.bvid = videoId.id;
+    if (this.videoType === 'bangumi') playParams.ep_id = 'ep_id' in pageInfo ? pageInfo.ep_id : undefined;
+    else playParams.bvid = pageInfo.bvid || videoId.id;
 
     return BiliAPI.getPlayUrl(playParams).then(playData => {
       const streams = BiliAPI.getStreams(playData, this.selectedQuality, this.selectedVideoCodec, this.selectedAudioCodec);
@@ -823,14 +826,14 @@ export const Downloader = {
       });
     }).then(buffers => {
       const metadata = {
-        title: this.videoInfo!.title + (pageInfo.part ? ' - ' + pageInfo.part : ''),
+        title: title + (part ? ' - ' + part : ''),
         author: this.videoInfo!.owner.name,
         description: this.videoInfo!.desc,
-        duration: pageInfo.duration
+        duration
       };
 
-      let filename = this.videoInfo!.title;
-      if (this.videoInfo!.pages.length > 1 && pageInfo.part) filename += ' - ' + pageInfo.part;
+      let filename = title;
+      if (this.videoInfo!.pages.length > 1 && part) filename += ' - ' + part;
       filename += ' - ' + this.videoInfo!.owner.name;
       filename = Utils.sanitizeFilename(filename);
 
