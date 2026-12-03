@@ -20,7 +20,7 @@ import type { BrandColors, SkinVars } from './types.ts';
  * @param sample 取样元素，为 null 时直接返回 base
  * @param base 取样失败或字段越界时的兜底皮肤
  */
-export function sampleNativeStyle(sample: Element | null, base: SkinVars): SkinVars {
+export function sampleNativeStyle(sample: Element | null, base: SkinVars, buttonSurface = false): SkinVars {
   if (!sample) return base;
   try {
     const cs = getComputedStyle(sample);
@@ -39,6 +39,11 @@ export function sampleNativeStyle(sample: Element | null, base: SkinVars): SkinV
       fontWeight: cs.fontWeight || base.fontWeight,
       color,
       colorHover: color,
+      ...(buttonSurface ? {
+        bg: cs.backgroundColor,
+        bgHover: document.documentElement.hasAttribute('dark') ? 'rgba(255, 255, 255, 0.2)' : 'rgba(0, 0, 0, 0.1)',
+        padding: cs.padding
+      } : {}),
       iconSize: svgSize >= 12 && svgSize <= 40 ? `${svgSize}px` : base.iconSize,
       radius: cs.borderRadius && cs.borderRadius !== '0px' ? cs.borderRadius : base.radius
     };

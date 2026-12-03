@@ -12,6 +12,7 @@ import { CONFIG } from './config.ts';
 import { PLATFORMS } from './platforms.ts';
 import { Network } from './network.ts';
 import { Diagnostics } from './diagnostics.ts';
+import { getYouTubeQualities, selectYouTubeFormats } from './youtube-api.ts';
 import { createZip } from './zip.ts';
 import type {
   VideoInfo,
@@ -199,11 +200,20 @@ export const Downloader = {
 
     return ShortVideoAPI.parseUrl(pageUrl, platform).then(data => {
       if (!isCurrent()) return false;
+      const preserveYouTubeSelection = platform === 'youtube' && this.shortVideoPageUrl === pageUrl && this.shortVideoInfo?.video_id === data.video_id;
+      const previousAudio = preserveYouTubeSelection ? this.shortVideoInfo?.youtubeFormats?.audios.find(item => item.id === this.selectedAudioCodec) : undefined;
       this.shortVideoItems = data.items?.length ? data.items : [data];
       this.shortItemsAreAlternatives = !!data.alternativeSources && this.shortVideoItems.length > 1;
       this.selectedShortVideoIndex = 0;
       this.initShortVideoSelection();
       this.shortVideoInfo = this.shortVideoItems[0] || data;
+      if (platform === 'youtube' && !preserveYouTubeSelection) {
+        this.selectedQuality = 0;
+        this.selectedVideoCodec = null;
+        this.selectedAudioCodec = null;
+      } else if (previousAudio) {
+        this.selectedAudioCodec = data.youtubeFormats?.audios.find(item => item.itag === previousAudio.itag && item.audioTrack === previousAudio.audioTrack)?.id ?? null;
+      }
       this.shortVideoPageUrl = pageUrl;
       this.coverUrl = this.shortVideoInfo.cover || this.shortVideoInfo.music?.cover || null;
 
@@ -242,6 +252,10 @@ export const Downloader = {
   renderShortVideoInfo(platform: ShortVideoPlatform): void {
     if (!this.shortVideoInfo) return;
     UI.updateShortVideoInfo(this.shortVideoInfo, platform);
+    if (platform === 'youtube' && this.shortVideoInfo.youtubeFormats) {
+      UI.setYouTubeControlsVisible(true);
+      this.updateYouTubeSelectors();
+    }
     UI.prepareShortVideoItems(this.shortVideoItems, {
       previewIndex: this.selectedShortVideoIndex,
       selectedItems: this.shortSelectedItems,
@@ -253,6 +267,39 @@ export const Downloader = {
     });
     UI.setExtraActions(this.getShortVideoActions(this.shortVideoInfo, platform));
     this.syncShortSelectionLabels();
+  },
+
+  setVideoCodec(codec: string): void {
+    this.selectedVideoCodec = codec;
+    if (this.currentPlatform === 'youtube') {
+      // 音轨随新编码选用兼容容器，用户仍可在音频选择器中改选。
+      this.selectedAudioCodec = null;
+      this.updateYouTubeSelectors();
+    }
+  },
+
+  setAudioCodec(id: number): void {
+    this.selectedAudioCodec = id;
+    if (this.currentPlatform === 'youtube') this.updateYouTubeSelectors();
+  },
+
+  updateYouTubeSelectors(): void {
+    const formats = this.shortVideoInfo?.youtubeFormats;
+    if (!formats) return;
+    const selected = selectYouTubeFormats(formats, this.selectedQuality, this.selectedVideoCodec, this.selectedAudioCodec);
+    this.selectedQuality = selected.quality;
+    this.selectedVideoCodec = selected.video?.codec || null;
+    this.selectedAudioCodec = selected.audio?.id ?? -1;
+    UI.updateQualities(getYouTubeQualities(formats), selected.quality, qn => {
+      if (this.selectedQuality === qn) return;
+      this.selectedQuality = qn;
+      this.updateYouTubeSelectors();
+    });
+    UI.updateCodecSelectors(selected.videoCodecs, selected.audioCodecs, selected.video?.codec, selected.audio?.id ?? -1);
+    const nativeAvailable = selected.video?.container === 'mp4' && (!selected.audio || selected.audio.container === 'mp4');
+    if (!nativeAvailable && MergeManager.currentMethod === 'js-merge') MergeManager.setMethod('ffmpeg-merge');
+    UI.updateYouTubeMergeMethod(MergeManager.currentMethod, nativeAvailable, !!selected.audio);
+    UI.positionPopup();
   },
 
   /**
@@ -445,6 +492,26 @@ export const Downloader = {
    * @param picked 图集 / 实况图中选中的条目下标，缺省表示全选
    */
   buildItemUnits(item: ShortVideoData, base: string, picked?: Set<number>): MediaUnit[] {
+    if (item.youtubeFormats) {
+      const { video, audio } = selectYouTubeFormats(item.youtubeFormats, this.selectedQuality, this.selectedVideoCodec, this.selectedAudioCodec);
+      if (!video) return [];
+      const videoExt = video.container;
+      const audioExt = audio?.container === 'webm' ? 'webm' : 'm4a';
+      const ext = videoExt === 'webm' && (!audio || audio.container === 'webm') ? 'webm' : 'mp4';
+      const name = `${base}_${video.qualityLabel.replace(/\s/g, '_')}`;
+      const mergeLimit = MergeManager.currentMethod === 'ffmpeg-merge' ? CONFIG.MAX_FFMPEG_MERGE_BYTES : CONFIG.MAX_MERGE_BYTES;
+      const separatedForSize = !!audio && (video.contentLength || 0) + (audio.contentLength || 0) > mergeLimit;
+      if ((MergeManager.currentMethod === 'separate' || separatedForSize) && audio) return [
+        { candidates: [video.url], filename: `${name}_video.${videoExt}`, label: '视频流', outputExt: videoExt, separatedForSize },
+        { candidates: [audio.url], filename: `${name}_audio.${audioExt}`, label: '音频流', outputExt: audioExt, separatedForSize }
+      ];
+      return [{
+        candidates: [video.url], audioCandidates: audio ? [audio.url] : undefined,
+        outputExt: ext, videoExt, audioExt, mimeType: `video/${ext}`,
+        mergeMethod: MergeManager.currentMethod, filename: `${name}.${ext}`, label: '视频',
+        processing: audio ? { kind: 'remux' } : undefined
+      }];
+    }
     if (item.type === 'image' && item.images?.length) {
       const total = item.images.length;
       return item.images
@@ -692,7 +759,7 @@ export const Downloader = {
     return [
       task.platform,
       task.pageUrl,
-      ...task.units.map(unit => unit.candidates[0])
+      ...task.units.map(unit => [unit.candidates[0], unit.audioCandidates?.[0] || '', unit.mergeMethod || '', unit.filename].join('|'))
     ].join('::');
   },
 
@@ -730,12 +797,13 @@ export const Downloader = {
     UI.setDownloading(true, { allowQueue: true, label: '下载中 0% · 再点排队' });
     UI.showProgress(true);
     UI.hideAlert();
+    if (task.units.some(unit => unit.separatedForSize)) UI.showAlert('文件较大，为避免浏览器内存溢出将分别保存视频和音频', 'warning');
     UI.updateProgress('video', 0, '准备下载...');
     UI.updateCircleProgress(0);
     this.updateShortVideoDownloadProgress(0, '准备下载');
 
     this.downloadUnits(task.units, task.platform, task.zipName).then(() => {
-      this.finishShortVideoTask('下载完成！');
+      this.finishShortVideoTask(task.units.some(unit => unit.separatedForSize) ? '文件较大，已分别保存视频和音频' : '下载完成！');
     }).catch(error => {
       console.error('下载失败:', error);
       Diagnostics.error('short-video-download', '短视频下载失败', error);
@@ -939,7 +1007,13 @@ export const Downloader = {
           })
         : Network.downloadBlob(currentUrl, progressCallback, headers);
 
-      return primary.catch(error => {
+      return primary.then(blob => {
+        if (platform === 'youtube') {
+          const expected = Number(new URL(currentUrl).searchParams.get('clen'));
+          if (expected > 0 && blob.size !== expected) throw new Error('媒体文件不完整，请重新解析后下载');
+        }
+        return blob;
+      }).catch(error => {
         lastError = error;
         return tryDirect(index + 1);
       });
@@ -1000,9 +1074,9 @@ export const Downloader = {
       const label = convertLabel || (total > 1
         ? `${shouldZip ? '打包下载' : '下载'} ${done}/${total}`
         : units[0].label);
-      UI.updateProgress('video', overall, `${label} · ${overall}%`);
+      if (platform !== 'youtube') UI.updateProgress('video', overall, `${label} · ${overall}%`);
       UI.updateCircleProgress(overall);
-      this.updateShortVideoDownloadProgress(overall, label);
+      this.updateShortVideoDownloadProgress(overall, `${label} ${overall}%`);
     };
 
     report();
@@ -1028,7 +1102,8 @@ export const Downloader = {
 
     const fetchUnit = (unit: MediaUnit, index: number): Promise<Blob> => {
       const progress = (percent: number) => {
-        percents[index] = percent;
+        percents[index] = unit.audioCandidates?.length ? Math.round(percent * 0.45) : percent;
+        if (platform === 'youtube') UI.updateProgress(unit.label === '音频流' ? 'audio' : 'video', percent);
         report();
       };
       if (unit.processing && unit.processing.kind !== 'remux') {
@@ -1040,26 +1115,33 @@ export const Downloader = {
     };
     const tasks = units.map((unit, index) => fetchUnit(unit, index).then(async blob => {
       if (!unit.audioCandidates?.length && unit.processing?.kind !== 'remux') return blob;
-      const audio = unit.audioCandidates?.length ? await ThreadManager.runTask(() => this.fetchBlobCandidates(unit.audioCandidates!, platform, () => {})) : null;
+      const audio = unit.audioCandidates?.length ? await ThreadManager.runTask(() => this.fetchBlobCandidates(unit.audioCandidates!, platform, percent => {
+        percents[index] = 45 + Math.round(percent * 0.45);
+        if (platform === 'youtube') UI.updateProgress('audio', percent);
+        report();
+      })) : null;
       if (blob.size + (audio?.size || 0) > CONFIG.MAX_MERGE_BYTES) throw new Error('音视频过大，无法在浏览器内合并');
       // 与 GIF 转码共用串行队列，避免多个大视频同时占用合并内存。
       const task = convertChain.then(async () => {
         convertLabel = '合并音视频';
+        if (platform === 'youtube') UI.updateProgress('merge', 0);
         report();
         const videoBuffer = await blob.arrayBuffer();
         const audioBuffer = audio ? await audio.arrayBuffer() : null;
-        if (unit.processing?.kind !== 'remux' && audioBuffer) {
+        if ((unit.mergeMethod === 'js-merge' || unit.processing?.kind !== 'remux') && audioBuffer) {
           if (!JSMerger.findBox(JSMerger.parseBoxes(audioBuffer), 'moov')) throw new Error('音轨文件结构不完整');
           try {
-            const result = await JSMerger.merge(videoBuffer, audioBuffer, { title: zipName, author: '', description: '', duration: 0 });
+            const result = await JSMerger.merge(videoBuffer, audioBuffer, { title: zipName, author: '', description: '', duration: 0, ...(platform === 'youtube' ? { source: 'YouTube' } : {}) });
+            if (platform === 'youtube') UI.updateProgress('merge', 100);
             return new Blob([result], { type: 'video/mp4' });
-          } catch { /* 本地 JS 合并不支持的封装交给 WASM。 */ }
+          } catch (error) { if (unit.mergeMethod === 'js-merge') throw error; /* 其他平台延续 WASM 兜底。 */ }
         }
         if (blob.size + (audio?.size || 0) > CONFIG.MAX_FFMPEG_MERGE_BYTES) throw new Error('媒体超过 WASM 内存限制');
         const files = [{ name: 'video.bin', data: new Uint8Array(videoBuffer) }];
         if (audioBuffer) files.push({ name: 'audio.bin', data: new Uint8Array(audioBuffer) });
         const result = await remuxLocalMedia(files, files.map(file => file.name), unit.outputExt || 'mp4', unit.processing?.audioOnly);
-        return new Blob([result as BlobPart], { type: 'video/mp4' });
+        if (platform === 'youtube') UI.updateProgress('merge', 100);
+        return new Blob([result as BlobPart], { type: unit.mimeType || `video/${unit.outputExt || 'mp4'}` });
       });
       convertChain = task.then(() => { convertLabel = ''; }, () => { convertLabel = ''; });
       return task;

@@ -58,7 +58,7 @@ function bindUIEvents(): void {
     event.stopPropagation();
     if (UI.consumeEntryClickSuppression()) return;
     const shown = UI.togglePopup();
-    if (shown && Utils.getSiteContext().kind === 'bilibili') checkFFmpegAvailability();
+    if (shown && (Utils.getSiteContext().kind === 'bilibili' || Downloader.currentPlatform === 'youtube')) checkFFmpegAvailability();
     if (shown && !Downloader.isDownloading) Downloader.refreshInfo();
   });
 
@@ -72,6 +72,10 @@ function bindUIEvents(): void {
   (el.methods as HTMLElement).addEventListener('click', e => {
     const item = (e.target as HTMLElement).closest('.bdl-method-item') as HTMLElement | null;
     if (!item) return;
+    if (item.dataset.disabledReason) {
+      UI.showAlert(item.dataset.disabledReason, 'warning');
+      return;
+    }
 
     const method = item.dataset.method as any;
     // FFmpeg 状态标为不可用时（例如页面未启用 COOP/COEP），阻止切换并给出提示
@@ -132,10 +136,10 @@ function bindUIEvents(): void {
   });
 
   (el.videoCodec as HTMLSelectElement).addEventListener('change', function() {
-    Downloader.selectedVideoCodec = this.value;
+    Downloader.setVideoCodec(this.value);
   });
   (el.audioCodec as HTMLSelectElement).addEventListener('change', function() {
-    Downloader.selectedAudioCodec = parseInt(this.value);
+    Downloader.setAudioCodec(parseInt(this.value));
   });
 
   window.addEventListener('resize', () => {
@@ -181,6 +185,9 @@ function installWatchers(syncMount: () => void, watch?: WatchConfig): void {
     );
     if (mutations.some(mutation => Array.from(mutation.addedNodes).concat(Array.from(mutation.removedNodes)).some(node => !own(node)))) syncMount();
   }).observe(document.body, { childList: true, subtree: true });
+  if (Utils.getSiteContext().platform === 'youtube') {
+    new MutationObserver(syncMount).observe(document.documentElement, { attributes: true, attributeFilter: ['dark'] });
+  }
 
   if (!watch) return;
 
@@ -265,7 +272,7 @@ function checkFFmpegAvailability(): void {
     : false;
   Diagnostics.info('ffmpeg', `环境: hasSAB=${hasSAB} crossOriginIsolated=${isolated}（使用单线程核心，无需跨源隔离）`);
 
-  if (getFFmpegGlobal()) {
+  if (getFFmpegGlobal() || Utils.getSiteContext().platform === 'youtube') {
     FFmpegMerger.init().then(() => {
       Diagnostics.info('ffmpeg', 'FFmpeg 初始化成功（本地已存在）');
       updateStatus(true);

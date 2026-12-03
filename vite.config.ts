@@ -36,6 +36,9 @@ export default defineConfig({
     extensions: ['.ts', '.js'],
   },
   build: {
+    // Userscript 的动态分块会让 SystemJS 创建 script 标签，受 YouTube Trusted Types 限制。
+    // 把解签器及 QuickJS 装入同一个脚本，仍在独立 WASM VM 内执行播放器算法。
+    rolldownOptions: { output: { codeSplitting: false } },
     minify: 'terser',
     terserOptions: {
       compress: {
@@ -92,7 +95,7 @@ export default defineConfig({
       userscript: {
         name: '视频下载助手 - 多平台',
         namespace: 'https://github.com/MakotoArai-CN/video-download-helper',
-        version: '0.2.9',
+        version: '0.2.10',
         description:
           '支持哔哩哔哩、抖音、快手、小红书、YouTube、TikTok、Instagram、X、Reddit 等平台，使用页面数据与原站接口在本地解析、下载及合并媒体。',
         author: 'Makoto',
@@ -103,6 +106,10 @@ export default defineConfig({
         connect: [
           'api.bilibili.com',
           'unpkg.com',
+          'cdnjs.cloudflare.com',
+          'cdn.jsdelivr.net',
+          'youtube.com',
+          'googlevideo.com',
           'bilivideo.com',
           'bilivideo.cn',
           'bilivideo.net',

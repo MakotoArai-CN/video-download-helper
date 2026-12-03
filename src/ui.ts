@@ -15,7 +15,8 @@ import type {
   ShortVideoData,
   ShortVideoPlatform,
   MountPointConfig,
-  GifOutput
+  GifOutput,
+  MergeMethod
 } from './types.ts';
 
 type ToolbarMode = 'video' | 'bangumi' | 'floating' | 'native-bar';
@@ -1234,6 +1235,7 @@ export const UI = {
    * @param key 当前站点的皮肤键
    */
   resolveDarkSurface(key: SkinKey | null): boolean {
+    if (key === 'youtube') return document.documentElement.hasAttribute('dark');
     if (key === null || key === 'bilibili' || key === 'bangumi') return false;
     const scheme = PLATFORMS[key].surface;
     if (scheme === 'dark') return true;
@@ -1307,7 +1309,7 @@ export const UI = {
       //                页面未命中原生按钮；两种情况都应使用固定皮肤，
       //                回退到 sample 会取到整个定位层的尺寸
       const skinSource = mount.skinSample === undefined ? (mount.sample ?? null) : mount.skinSample;
-      applySkin(this.inlineHost, sampleNativeStyle(skinSource, this.getBaseSkin()));
+      applySkin(this.inlineHost, sampleNativeStyle(skinSource, this.getBaseSkin(), this.getSkinKey() === 'youtube'));
       this.mountedAt = mount.container;
       this.currentMountMode = mount.mode;
       entry.classList.toggle('is-downloading', this.entryProgressActive);
@@ -1587,8 +1589,8 @@ export const UI = {
       live: '实况图',
       unknown: '内容'
     };
-    const typeLabel = typeLabelMap[data.type || 'unknown'] || '内容';
-    const durationText = data.duration ? Utils.formatDurationMs(data.duration) : null;
+    const typeLabel = platform === 'youtube' ? '视频' : typeLabelMap[data.type || 'unknown'] || '内容';
+    const durationText = data.duration ? (platform === 'youtube' ? Utils.formatDuration(data.duration) : Utils.formatDurationMs(data.duration)) : null;
 
     this.elements.title.textContent = title;
     this.elements.title.title = title;
@@ -2026,17 +2028,42 @@ export const UI = {
     this.elements.mergeRow.style.display = '';
   },
 
+  setYouTubeControlsVisible(visible: boolean): void {
+    for (const key of ['qualitySection', 'codecSection', 'methodSection', 'progressAudioRow', 'mergeRow']) {
+      if (this.elements[key]) this.elements[key].style.display = visible ? '' : 'none';
+    }
+    if (visible) this.setPrimaryProgressLabel('视频流');
+  },
+
+  updateYouTubeMergeMethod(method: MergeMethod, nativeAvailable: boolean, needsMerge: boolean): void {
+    const js = this.query<HTMLElement>('#bdl-methods [data-method="js-merge"]');
+    if (js) {
+      const reason = nativeAvailable ? '' : '该编码使用 WebM 轨道，请选择 FFmpeg 合并或分离下载';
+      js.dataset.disabledReason = reason;
+      const status = js.querySelector<HTMLElement>('.bdl-method-status');
+      if (status) {
+        status.textContent = nativeAvailable ? '就绪' : '不支持';
+        status.classList.toggle('ready', nativeAvailable);
+        status.title = reason;
+      }
+    }
+    this.queryAll<HTMLElement>('#bdl-methods .bdl-method-item').forEach(item => item.classList.toggle('active', item.dataset.method === method));
+    this.elements.methodSection.style.display = needsMerge ? '' : 'none';
+    this.elements.progressAudioRow.style.display = needsMerge ? '' : 'none';
+    this.elements.mergeRow.style.display = needsMerge && method !== 'separate' ? '' : 'none';
+  },
+
   updateQualities(qualities: QualityItem[], currentQn: number, onSelect: (qn: number) => void): void {
     this.elements.qualities.textContent = '';
+    const activeQuality = qualities.find(quality => quality.qn === currentQn && quality.available) || qualities.find(quality => quality.available);
 
-    qualities.forEach((quality, index) => {
+    qualities.forEach(quality => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `bdl-quality-btn${quality.available ? '' : ' disabled'}`;
 
-      if ((quality.qn === currentQn && quality.available) || (index === 0 && quality.available)) {
+      if (quality === activeQuality) {
         btn.classList.add('active');
-        onSelect(quality.qn);
       }
 
       btn.textContent = quality.desc;
@@ -2056,15 +2083,20 @@ export const UI = {
 
       this.elements.qualities.appendChild(btn);
     });
+    if (activeQuality) onSelect(activeQuality.qn);
   },
 
-  updateCodecSelectors(videoCodecs: VideoCodecItem[], audioCodecs: AudioCodecItem[]): void {
+  updateCodecSelectors(
+    videoCodecs: Array<Pick<VideoCodecItem, 'type' | 'name'>>,
+    audioCodecs: Array<Pick<AudioCodecItem, 'id' | 'name'>>,
+    selectedVideo?: string, selectedAudio?: number
+  ): void {
     this.elements.videoCodec.textContent = '';
     videoCodecs.forEach((codec, index) => {
       const option = document.createElement('option');
       option.value = codec.type;
       option.textContent = codec.name;
-      if (index === 0) option.selected = true;
+      if (selectedVideo ? codec.type === selectedVideo : index === 0) option.selected = true;
       this.elements.videoCodec.appendChild(option);
     });
 
@@ -2073,7 +2105,7 @@ export const UI = {
       const option = document.createElement('option');
       option.value = String(codec.id);
       option.textContent = codec.name;
-      if (index === 0) option.selected = true;
+      if (selectedAudio !== undefined ? codec.id === selectedAudio : index === 0) option.selected = true;
       this.elements.audioCodec.appendChild(option);
     });
   },

@@ -10,6 +10,8 @@ export async function evaluatePlayerScript(code: string): Promise<any> {
   if (code.length > 8 * 1024 * 1024) throw new Error('播放器算法过大');
   if (!engine) {
     engine = newQuickJSWASMModuleFromVariant(newVariant(RELEASE_SYNC, {
+      // Userscript 没有可供相对解析的模块 URL；显式路径也供 Emscripten 初始化时使用。
+      locateFile: () => WASM_URL,
       wasmBinary: async () => (await mediaRequest(WASM_URL, { binary: true, maxBytes: 4 * 1024 * 1024 })).data
     })).catch(error => { engine = null; throw error; });
   }

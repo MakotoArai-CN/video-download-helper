@@ -77,7 +77,21 @@ function localPlatform(label: string, hosts: string[], origin: string, color: st
 }
 
 export const PLATFORMS: Record<ShortVideoPlatform, PlatformDef> = {
-  youtube: localPlatform('YouTube', ['youtube.com', 'youtu.be'], 'https://www.youtube.com', '#CC0000'),
+  youtube: {
+    ...localPlatform('YouTube', ['youtube.com', 'youtu.be'], 'https://www.youtube.com', '#FF0033'),
+    pageContextMedia: /(^|\.)googlevideo\.com$/i,
+    mount: {
+      selector: 'ytd-watch-metadata #actions #top-level-buttons-computed',
+      urlPattern: /^https:\/\/(?:www\.|m\.)?youtube\.com\/watch\?/,
+      insertAt: 'end',
+      skinSampleSelector: 'yt-button-view-model button, ytd-button-renderer button',
+      styleOverride: { display: 'inline-flex', 'margin-left': '8px', 'flex-shrink': '0' }
+    },
+    skin: {
+      height: '36px', padding: '0 16px', radius: '20px', gap: '6px', fontSize: '14px', fontWeight: '500',
+      color: '#0F0F0F', colorHover: '#0F0F0F', iconSize: '24px', bg: 'rgba(0, 0, 0, 0.05)', bgHover: 'rgba(0, 0, 0, 0.1)'
+    }
+  },
   tiktok: localPlatform('TikTok', ['tiktok.com'], 'https://www.tiktok.com', '#C91D46'),
   instagram: localPlatform('Instagram', ['instagram.com'], 'https://www.instagram.com', '#B72B77'),
   facebook: localPlatform('Facebook', ['facebook.com', 'fb.watch'], 'https://www.facebook.com', '#0866FF'),

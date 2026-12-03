@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import { parseYouTube, parseYouTubeFallback } from '../src/youtube-api.ts';
 
@@ -29,6 +29,37 @@ test('YouTube 移动响应仍无完整流时继续尝试另一客户端', async 
   const result = await parseYouTubeFallback(url, async format => format.url);
   expect(calls).toBe(2);
   expect(result?.audio_url).toBe('https://cdn.test/a.m4a');
+});
+
+test('YouTube 同源播放器请求优先使用页面会话获取高清轨道', async () => {
+  win.happyDOM.setURL(url);
+  const fetch = spyOn(win, 'fetch').mockImplementation(async (_input, options) => {
+    expect(options?.credentials).toBe('same-origin');
+    expect(JSON.parse(options!.body as string).videoId).toBe(details.videoId);
+    return new Response(JSON.stringify({ videoDetails: details, streamingData: { adaptiveFormats: [
+      { itag: 137, height: 1080, mimeType: 'video/mp4', url: 'https://cdn.test/hd.mp4' },
+      { itag: 140, mimeType: 'audio/mp4', url: 'https://cdn.test/a.m4a' }
+    ] } })) as any;
+  });
+  (globalThis as any).GM_xmlhttpRequest = () => { throw new Error('同源请求成功时不应使用扩展请求'); };
+  try {
+    const result = await parseYouTubeFallback(url, async format => format.url);
+    expect(result?.youtubeFormats?.videos[0]?.qualityLabel).toBe('1080p');
+    expect(result?.audio_url).toBe('https://cdn.test/a.m4a');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally { fetch.mockRestore(); win.happyDOM.setURL('about:blank'); }
+});
+
+test('YouTube 页面请求失败时仍可使用脚本管理器获取媒体', async () => {
+  win.happyDOM.setURL(url);
+  const fetch = spyOn(win, 'fetch').mockRejectedValue(new Error('页面请求不可用'));
+  (globalThis as any).GM_xmlhttpRequest = (options: any) => options.onload({ status: 200,
+    responseText: JSON.stringify({ videoDetails: details, streamingData: { formats: [{ itag: 18, url: 'https://cdn.test/complete.mp4' }] } })
+  });
+  try {
+    expect((await parseYouTubeFallback(url, async format => format.url))?.url).toBe('https://cdn.test/complete.mp4');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally { fetch.mockRestore(); win.happyDOM.setURL('about:blank'); }
 });
 
 test('YouTube 原页面权限限制不能被客户端兜底覆盖', async () => {

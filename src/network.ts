@@ -152,7 +152,8 @@ export const Network = {
 
     return pageFetch(url, { credentials: 'omit', mode: 'cors' }).then(async response => {
       if (!response.ok) throw new Error('下载失败: ' + response.status);
-      const total = parseInt(response.headers.get('Content-Length') || '0', 10);
+      const address = new URL(url);
+      const total = parseInt(response.headers.get('Content-Length') || (/(^|\.)googlevideo\.com$/i.test(address.hostname) ? address.searchParams.get('clen') || '0' : '0'), 10);
 
       let blob: Blob;
       if (!response.body || !total) {
@@ -176,6 +177,7 @@ export const Network = {
 
       // 空响应体要抛出，让上层回退到 GM_xmlhttpRequest 或下一个候选地址
       if (blob.size === 0) throw new Error('下载失败: 响应体为空');
+      if (/^(?:text\/html|application\/json)/i.test(blob.type)) throw new Error('原站返回了登录或错误页面，未保存为媒体文件');
       return blob;
     });
   },

@@ -340,12 +340,42 @@ export interface MediaUnit {
   audioCandidates?: string[];
   processing?: MediaProcessing;
   outputExt?: string;
+  /** 创建任务时固定合并方式，排队后不再受面板切换影响。 */
+  mergeMethod?: MergeMethod;
+  videoExt?: string;
+  audioExt?: string;
+  mimeType?: string;
+  /** 与 B 站一致：超出浏览器合并预算时保留原始音视频轨道。 */
+  separatedForSize?: boolean;
   /** 保存时的文件名，含扩展名。 */
   filename: string;
   /** 进度提示上显示的名称。 */
   label: string;
   /** 下载完成后、保存之前要做的转码，缺省表示原样保存。 */
   convert?: GifMethod;
+}
+
+/** YouTube 原站提供、且已解析出下载地址的格式。 */
+export interface YouTubeFormat {
+  id: number;
+  itag: number;
+  url: string;
+  mimeType: string;
+  container: 'mp4' | 'webm';
+  codec: string;
+  codecName: string;
+  bitrate: number;
+  contentLength?: number;
+  quality: number;
+  qualityLabel: string;
+  hasAudio: boolean;
+  audioTrack?: string;
+  audioDefault?: boolean;
+}
+
+export interface YouTubeFormats {
+  videos: YouTubeFormat[];
+  audios: YouTubeFormat[];
 }
 
 export interface ShortVideoData {
@@ -367,6 +397,7 @@ export interface ShortVideoData {
   platform?: ShortVideoPlatform;
   sourceUrl?: string;
   itemLabel?: string;
+  youtubeFormats?: YouTubeFormats;
   items?: ShortVideoData[];
   /**
    * items 为同一个媒体的备选地址（清晰度），而非彼此独立的媒体。
@@ -411,6 +442,7 @@ export interface Metadata {
   author: string;
   description: string;
   duration: number;
+  source?: string;
 }
 
 export interface SubtitleItem {

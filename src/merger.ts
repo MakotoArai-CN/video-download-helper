@@ -140,10 +140,10 @@ export const JSMerger = {
     const ilstContent = this.concat(
       buildMetaTag('\xa9nam', metadata.title),
       buildMetaTag('\xa9ART', metadata.author),
-      buildMetaTag('\xa9alb', 'Bilibili'),
+      buildMetaTag('\xa9alb', metadata.source || 'Bilibili'),
       buildMetaTag('\xa9day', new Date().getFullYear().toString()),
       buildMetaTag('\xa9cmt', commentText),
-      buildMetaTag('\xa9too', 'Bilibili Video Downloader')
+      buildMetaTag('\xa9too', metadata.source ? 'Video Download Helper' : 'Bilibili Video Downloader')
     );
     const ilstBox = this.createBox('ilst', ilstContent);
     const hdlrContent = new Uint8Array(24);
@@ -195,6 +195,51 @@ export const JSMerger = {
     return result;
   },
 
+  /** 重定位普通 MP4 的 chunk offsets；音视频的数据块合并后不再位于原地址。 */
+  relocateChunks(moov: Uint8Array, videoMdat: any[], audioMdat: any[], payloadOffset: number): Uint8Array {
+    const ranges = (boxes: any[], start: number) => {
+      let next = start;
+      return boxes.map(box => {
+        const entry = { from: box.offset + box.headerSize, end: box.offset + box.size, to: next };
+        next += box.size - box.headerSize;
+        return entry;
+      });
+    };
+    const videoRanges = ranges(videoMdat, payloadOffset);
+    const audioRanges = ranges(audioMdat, payloadOffset + videoMdat.reduce((n, box) => n + box.size - box.headerSize, 0));
+    const result = moov.slice();
+    const rewrite = (container: Uint8Array, offsets: typeof videoRanges) => {
+      for (const box of this.parseContainerBox(container)) {
+        const bytes = container.subarray(box.offset, box.offset + box.size);
+        if (['mdia', 'minf', 'stbl'].includes(box.type)) rewrite(bytes, offsets);
+        else if (box.type === 'stco' || box.type === 'co64') {
+          const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          const count = view.getUint32(12);
+          const stride = box.type === 'co64' ? 8 : 4;
+          if (16 + count * stride > bytes.length) throw new Error('MP4 chunk offsets 不完整');
+          for (let index = 0; index < count; index++) {
+            const position = 16 + index * stride;
+            const old = stride === 8 ? Number(view.getBigUint64(position)) : view.getUint32(position);
+            const range = offsets.find(entry => old >= entry.from && old < entry.end);
+            if (!range) throw new Error('MP4 chunk offset 超出媒体数据范围');
+            const updated = range.to + old - range.from;
+            if (stride === 8) view.setBigUint64(position, BigInt(updated));
+            else {
+              if (updated > 0xffffffff) throw new Error('MP4 超出 32 位 chunk offset 范围');
+              view.setUint32(position, updated);
+            }
+          }
+        }
+      }
+    };
+    for (const box of this.parseContainerBox(result)) {
+      if (box.type !== 'trak') continue;
+      const track = result.subarray(box.offset, box.offset + box.size);
+      rewrite(track, this.getTrackType(track) === 'soun' ? audioRanges : videoRanges);
+    }
+    return result;
+  },
+
   merge(videoBuffer: ArrayBuffer, audioBuffer: ArrayBuffer, metadata: Metadata): Promise<ArrayBuffer> {
     return new Promise((resolve, reject) => {
       try {
@@ -222,8 +267,10 @@ export const JSMerger = {
           }
           resolve(this.toArrayBuffer(this.concat(...parts)));
         } else {
-          const mergedMoov = audioMoov ? this.buildMoov(videoMoov, audioMoov, metadata) : videoMoov.data;
-          const allMdat = [...videoMdat, ...audioMdat].map((m: any) => m.data.slice(8));
+          if (!audioMoov || !this.parseContainerBox(audioMoov.data).some(box => box.type === 'trak' && this.getTrackType(box.data) === 'soun')) throw new Error('找不到音频轨道');
+          const moov = this.buildMoov(videoMoov, audioMoov, metadata);
+          const mergedMoov = this.relocateChunks(moov, videoMdat, audioMdat, videoFtyp.data.length + moov.length + 8);
+          const allMdat = [...videoMdat, ...audioMdat].map((m: any) => m.data.slice(m.headerSize));
           const mdatContent = this.concat(...allMdat);
           const mergedMdat = this.createBox('mdat', mdatContent);
           resolve(this.toArrayBuffer(this.concat(videoFtyp.data, mergedMoov, mergedMdat)));
@@ -365,8 +412,66 @@ function prepareCorePath(): Promise<string> {
   return corePathPromise;
 }
 
+let isolatedCorePromise: Promise<{ js: string; wasm: ArrayBuffer }> | null = null;
+/** 固定版本的 FFmpeg 核心通过脚本管理器读取，避免宿主页的外部 script 限制。 */
+function loadIsolatedCore(): Promise<{ js: string; wasm: ArrayBuffer }> {
+  if (!isolatedCorePromise) isolatedCorePromise = Promise.all([
+    fetchAsBlobUrl(FFMPEG_CORE_JS, 'text/javascript'), fetchAsBlobUrl(FFMPEG_CORE_WASM, 'application/wasm')
+  ]).then(async ([jsUrl, wasmUrl]) => {
+    try {
+      const [js, wasm] = await Promise.all([fetch(jsUrl).then(r => r.text()), fetch(wasmUrl).then(r => r.arrayBuffer())]);
+      return { js, wasm };
+    } finally { URL.revokeObjectURL(jsUrl); URL.revokeObjectURL(wasmUrl); }
+  }).catch(error => { isolatedCorePromise = null; throw error; });
+  return isolatedCorePromise;
+}
+
+let coreScriptPolicy: { createScript(source: string): any } | null = null;
+let permittedCoreSource = '';
+/** 仅编译固定 CDN 取得的 FFmpeg 核心；播放器算法仍在 QuickJS 内执行。 */
+async function createIsolatedInstance(): Promise<any> {
+  const { js, wasm } = await loadIsolatedCore();
+  permittedCoreSource = `(function(){${js}\nreturn createFFmpegCore;})()`;
+  const trusted = (globalThis as any).trustedTypes;
+  if (trusted && !coreScriptPolicy) coreScriptPolicy = trusted.createPolicy('bdl-ffmpeg-core', {
+    createScript(source: string) {
+      if (source !== permittedCoreSource) throw new Error('FFmpeg 核心来源不匹配');
+      return source;
+    }
+  });
+  const factory = (0, eval)(coreScriptPolicy ? coreScriptPolicy.createScript(permittedCoreSource) : permittedCoreSource);
+  permittedCoreSource = '';
+  const messages: string[] = [];
+  let core: any = await factory({ wasmBinary: wasm, noInitialRun: true, stdin: () => null,
+    print: (line: string) => { messages.push(line); if (messages.length > 8) messages.shift(); },
+    printErr: (line: string) => { messages.push(line); if (messages.length > 8) messages.shift(); }
+  });
+  return {
+    isLoaded: () => !!core,
+    FS(method: string, ...args: any[]) { return core.FS[method](...args); },
+    async run(...args: string[]) {
+      const command = ['ffmpeg', '-nostdin', ...args];
+      const pointers = command.map(text => {
+        const ptr = core._malloc(core.lengthBytesUTF8(text) + 1);
+        core.stringToUTF8(text, ptr, core.lengthBytesUTF8(text) + 1);
+        return ptr;
+      });
+      const argv = core._malloc(pointers.length * 4);
+      pointers.forEach((ptr, index) => core.setValue(argv + index * 4, ptr, 'i32'));
+      try {
+        const status = core.cwrap('main', 'number', ['number', 'number'])(pointers.length, argv);
+        if (status) throw new Error(`FFmpeg exit ${status}`);
+      } catch (error: any) {
+        if (error?.name !== 'ExitStatus' || error.status !== 0) throw new Error(`${error?.message || error}\n${messages.slice(-5).join('\n')}`);
+      }
+    },
+    exit() { try { core?.exit(0); } catch {} core = null; }
+  };
+}
+
 /** 新建并加载一个 ffmpeg 实例。核心 JS / wasm 已缓存，重复加载只是重新编译。 */
 function createInstance(): Promise<any> {
+  if (/(^|\.)youtube\.com$/i.test(location.hostname)) return createIsolatedInstance();
   return loadFFmpegLoader().then(() => prepareCorePath()).then(corePath => {
     const ns = getFFmpegGlobal();
     if (!ns) throw new Error('FFmpeg未加载');
